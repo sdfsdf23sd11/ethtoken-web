@@ -34,8 +34,10 @@ function resolve(fromFile, spec) {
   return base.join('/');
 }
 
-function rewrite(file, src) {
-  return src.replace(/\bfrom\s+['"](\.[^'"]+)['"]/g, (_, spec) => 'from "et:' + resolve(file, spec) + '"');
+function rewrite(file, src, urls) {
+  return src
+    .replace(/\bfrom\s+['"](\.[^'"]+)['"]/g, (_, spec) => 'from "' + urls[resolve(file, spec)] + '"')
+    .replace(/\bfrom\s+['"]viem['"]/g, 'from "https://esm.sh/viem@2"');
 }
 
 async function decrypt(password) {
@@ -52,30 +54,36 @@ async function decrypt(password) {
   return JSON.parse(new TextDecoder().decode(plain));
 }
 
-function boot(files) {
-  const imports = { viem: 'https://esm.sh/viem@2' };
+async function boot(files) {
   const urls = {};
-  for (const [name, src] of Object.entries(files)) {
-    if (name.endsWith('.js')) {
-      urls[name] = URL.createObjectURL(new Blob([rewrite(name, src)], { type: 'text/javascript' }));
-      imports['et:' + name] = urls[name];
-    } else if (name.endsWith('.css')) {
-      urls[name] = URL.createObjectURL(new Blob([src], { type: 'text/css' }));
+  const pending = new Set(Object.keys(files).filter((name) => name.endsWith('.js')));
+  while (pending.size) {
+    let progressed = false;
+    for (const name of [...pending]) {
+      const deps = [...files[name].matchAll(/\bfrom\s+['"](\.[^'"]+)['"]/g)].map((m) => resolve(name, m[1]));
+      if (deps.every((dep) => urls[dep])) {
+        urls[name] = URL.createObjectURL(new Blob([rewrite(name, files[name], urls)], { type: 'text/javascript' }));
+        pending.delete(name);
+        progressed = true;
+      }
     }
+    if (!progressed) throw new Error('模块依赖无法解析');
   }
-  let html = files['index.html'];
-  html = html.replace('./assets/styles.css', urls['assets/styles.css']);
-  html = html.replace('./js/app.js', urls['js/app.js']);
-  html = html.replace('{ "imports": { "viem": "https://esm.sh/viem@2" } }', JSON.stringify({ imports }));
-  document.open();
-  document.write(html);
-  document.close();
+  const cssUrl = URL.createObjectURL(new Blob([files['assets/styles.css']], { type: 'text/css' }));
+  const parsed = new DOMParser().parseFromString(files['index.html'], 'text/html');
+  document.title = parsed.title;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = cssUrl;
+  document.head.appendChild(link);
+  document.body.innerHTML = parsed.body.innerHTML;
+  await import(urls['js/app.js']);
 }
 
 async function enter(password) {
   const files = await decrypt(password);
   sessionStorage.setItem(KEY, password);
-  boot(files);
+  await boot(files);
 }
 
 document.getElementById('lockForm').addEventListener('submit', async (e) => {
