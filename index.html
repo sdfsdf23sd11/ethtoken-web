@@ -71,6 +71,8 @@ async function boot(files) {
   }
   const cssUrl = URL.createObjectURL(new Blob([files['assets/styles.css']], { type: 'text/css' }));
   const parsed = new DOMParser().parseFromString(files['index.html'], 'text/html');
+  document.querySelectorAll('style').forEach((el) => el.remove());
+  document.body.removeAttribute('style');
   document.title = parsed.title;
   const link = document.createElement('link');
   link.rel = 'stylesheet';
