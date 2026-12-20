@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>访问验证</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0b0e14; color: #e6ebf5; font: 14px/1.6 "Microsoft YaHei", sans-serif; }
+  form { width: min(360px, 92vw); background: #141924; border: 1px solid #263044; border-radius: 12px; padding: 22px; }
+  h1 { margin: 0 0 12px; font-size: 18px; }
+  input { width: 100%; box-sizing: border-box; margin: 8px 0 12px; padding: 10px 12px; border-radius: 8px; border: 1px solid #263044; background: #0b0e14; color: #e6ebf5; }
+  button { width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; background: #4f8cff; color: #fff; cursor: pointer; }
+  #err { color: #ff5c5c; min-height: 1.2em; margin: 8px 0 0; }
+</style>
+</head>
+<body>
+<form id="lockForm">
+  <h1>访问密码</h1>
+  <input id="lockPass" type="password" autocomplete="current-password" placeholder="请输入密码" />
+  <button type="submit">进入</button>
+  <p id="err"></p>
+</form>
+<script>
+const KEY = 'ethtoken-web-pass';
+const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+function resolve(fromFile, spec) {
+  const base = fromFile.split('/').slice(0, -1);
+  for (const part of spec.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') base.pop();
+    else base.push(part);
+  }
+  return base.join('/');
+}
+
+function rewrite(file, src) {
+  return src.replace(/\bfrom\s+['"](\.[^'"]+)['"]/g, (_, spec) => 'from "et:' + resolve(file, spec) + '"');
+}
+
+async function decrypt(password) {
+  const pack = await fetch('./payload.json', { cache: 'no-store' }).then((r) => r.json());
+  const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: b64(pack.salt), iterations: pack.iter, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt'],
+  );
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(pack.iv) }, key, b64(pack.data));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
+function boot(files) {
+  const imports = { viem: 'https://esm.sh/viem@2' };
+  const urls = {};
+  for (const [name, src] of Object.entries(files)) {
+    if (name.endsWith('.js')) {
+      urls[name] = URL.createObjectURL(new Blob([rewrite(name, src)], { type: 'text/javascript' }));
+      imports['et:' + name] = urls[name];
+    } else if (name.endsWith('.css')) {
+      urls[name] = URL.createObjectURL(new Blob([src], { type: 'text/css' }));
+    }
+  }
+  let html = files['index.html'];
+  html = html.replace('./assets/styles.css', urls['assets/styles.css']);
+  html = html.replace('./js/app.js', urls['js/app.js']);
+  html = html.replace('{ "imports": { "viem": "https://esm.sh/viem@2" } }', JSON.stringify({ imports }));
+  document.open();
+  document.write(html);
+  document.close();
+}
+
+async function enter(password) {
+  const files = await decrypt(password);
+  sessionStorage.setItem(KEY, password);
+  boot(files);
+}
+
+document.getElementById('lockForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = document.getElementById('err');
+  err.textContent = '';
+  try {
+    await enter(document.getElementById('lockPass').value);
+  } catch {
+    err.textContent = '密码错误';
+  }
+});
+
+const saved = sessionStorage.getItem(KEY);
+if (saved) enter(saved).catch(() => sessionStorage.removeItem(KEY));
+</script>
+</body>
+</html>
